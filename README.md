@@ -38,7 +38,7 @@ The full data model with diagrams is documented in [docs/data-model.md](docs/dat
 - SQLite as database (single file under `data/`)
 - SQLAlchemy 2.x (ORM) for models and writes; analyses as SQL views
 - Alembic for schema migrations
-- OpenAI Python SDK for LLM access via OpenAI-compatible APIs (KI:connect.NRW, IDT)
+- LLM access through exchangeable backends: the OpenAI Python SDK for OpenAI-compatible APIs (KI:connect.NRW, IDT) and the Anthropic SDK for the Claude API
 - Flask for the local annotation tool (one static page, no build step, nothing loaded from the internet)
 - Embeddings from an OpenAI-compatible API or a local sentence-transformers model (F2LLM); UMAP to reduce their dimensions, scikit-learn (HDBSCAN, agglomerative) to cluster them
 - pytest; the tests use temporary databases and faked APIs
@@ -51,7 +51,7 @@ cd radar-pipeline
 uv sync
 ```
 
-All settings live in `config.example.toml` with their defaults: collection (`[youtube]`), sampling (`[sampling]`), annotation (`[annotation]`), the annotation tool (`[annotation_tool]`), models and mapping. The models are configured there as well: `[llm]` for the annotation (OpenAI-compatible chat APIs with `base_url`, `key_env` – name of the environment variable holding the key – and `default_model`) and `[embedding]` for the mapping (`backend = "local"` for a sentence-transformers model run on this computer, `backend = "openai"` for an OpenAI-compatible `/embeddings` endpoint). To change settings locally, create `config.toml` (ignored by Git) with only the values to change, under the same sections; everything else comes from `config.example.toml`. The LLM provider and its `base_url` are stored with every run; the embedding provider and model are part of `embedding_config.model`, so different deployments never share cached embeddings. What is embedded per criterion is a named pattern in `[embedding.templates]` (placeholders `{topic}`, `{label}`); `[mapping]` holds the defaults of the mapping: UMAP projection before clustering, the method (`hdbscan` or `agglomerative`) with its options and the naming of criteria (`centroid` or `frequent`). Every value a mapping run uses is stored in `mapping_run.params`.
+All settings live in `config.example.toml` with their defaults: collection (`[youtube]`), sampling (`[sampling]`), annotation (`[annotation]`), the annotation tool (`[annotation_tool]`), models and mapping. The models are configured there as well: `[llm]` for the annotation (one entry per provider, see [LLM providers](#llm-providers)) and `[embedding]` for the mapping (`backend = "local"` for a sentence-transformers model run on this computer, `backend = "openai"` for an OpenAI-compatible `/embeddings` endpoint). To change settings locally, create `config.toml` (ignored by Git) with only the values to change, under the same sections; everything else comes from `config.example.toml`. The LLM provider and everything in its entry that shapes a request are stored with every run; the embedding provider and model are part of `embedding_config.model`, so different deployments never share cached embeddings. What is embedded per criterion is a named pattern in `[embedding.templates]` (placeholders `{topic}`, `{label}`); `[mapping]` holds the defaults of the mapping: UMAP projection before clustering, the method (`hdbscan` or `agglomerative`) with its options and the naming of criteria (`centroid` or `frequent`). Every value a mapping run uses is stored in `mapping_run.params`.
 
 Create a `.env` file in the repository root (never commit it):
 
@@ -59,6 +59,7 @@ Create a `.env` file in the repository root (never commit it):
 YT_API_KEY=...      # YouTube Data API v3
 IDT_API_KEY=...     # LLM API of the IDT (default provider)
 KI_API_KEY=...      # KI:connect.NRW (alternative provider)
+ANTHROPIC_API_KEY=... # Claude API (only for runs with --provider anthropic)
 SALT_HEX=...        # key for pseudonymisation, e.g. python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
@@ -115,7 +116,37 @@ uv run radar quotes 7 --list                                             # quote
 uv run radar models kiconnect                                            # model ids of a provider
 ```
 
-`run` options: `--provider idt|kiconnect`, `--model`, `--temperature`, `--batch-size`, `--context text|text+video_title|text+video_title+parent`, `--thinking/--no-thinking`, `--json-mode/--no-json-mode`, `--max-rounds`, `--workers`. Unset options use the defaults of the config (`config.example.toml`, single values overridden by a local `config.toml`). Every command that stores something refuses to run with uncommitted changes in `src/`, `migrations/` or `uv.lock` unless `--allow-dirty` is given: the stored `code_version` would not describe the code and the library versions that actually ran.
+`run` options: `--provider idt|kiconnect|anthropic`, `--model`, `--temperature`, `--batch-size`, `--context text|text+video_title|text+video_title+parent`, `--thinking/--no-thinking`, `--json-mode/--no-json-mode`, `--max-rounds`, `--workers`. Unset options use the defaults of the config (`config.example.toml`, single values overridden by a local `config.toml`). Every command that stores something refuses to run with uncommitted changes in `src/`, `migrations/` or `uv.lock` unless `--allow-dirty` is given: the stored `code_version` would not describe the code and the library versions that actually ran.
+
+### LLM providers
+
+A run only sets four things about the model: which one, the temperature, whether it may reason before answering (`thinking`) and whether the server enforces a JSON answer (`json_mode`). How these reach an API is written in the provider's entry under `[llm.providers]` in the config, not in the code, so another model or API needs a new entry:
+
+| Key | Meaning |
+|---|---|
+| `backend` | the kind of API: `openai` (OpenAI-compatible chat completions: IDT, KI:connect, vLLM, …) or `anthropic` (Claude API) |
+| `base_url`, `key_env`, `default_model` | endpoint, name of the environment variable with the API key, model of a run that names none |
+| `json_mode` | how a JSON answer is enforced: `json_object` (any valid JSON), `json_schema` (exactly the answer format of the prompts) or `none` |
+| `fixed_temperature` (optional) | the API accepts no temperature: none is sent, runs are stored with this value and another one is refused |
+| `thinking_on`, `thinking_off` (optional) | the request fields that switch reasoning on and off at this API; without one of them, a run asking for it is refused |
+| `request` (optional) | request fields sent with every request, e.g. `max_tokens` and the effort for Claude |
+
+```bash
+uv run radar run elektroautos-llm extraction_v3 --batch-size 50                        # default provider (IDT, Qwen)
+uv run radar run elektroautos-llm extraction_v3 --batch-size 50 --provider anthropic   # Claude Sonnet 5.5
+uv run radar run elektroautos-human extraction_v3 --provider anthropic --model claude-haiku-5-5
+```
+
+Runs with different providers are not the same experiment with another model name, and the differences are stored with each run (`llm_run`):
+
+- **Temperature.** The Qwen providers run at `temperature = 0.0`. Claude 4.7 and later accept no temperature below 1, so the entry `anthropic` has `fixed_temperature = 1.0`: such runs are stored with 1.0 and `--temperature` is refused. Repeated Claude runs therefore measure the noise at the API's default sampling, not at temperature 0.
+- **JSON.** The Qwen providers guarantee valid JSON (`json_object`), Claude the exact answer structure (`json_schema`, built from the values the parser accepts).
+- **Reasoning.** For Qwen the whole reasoning text is stored per batch, for Claude a summary of it; Claude Sonnet 5.5 cannot switch reasoning off completely (`thinking_off` only stops it before the answer).
+- **`batch.raw_response`** has the shape of the provider's API: an OpenAI-style completion (`choices`, `usage.completion_tokens`) or a Claude message (`content` blocks, `usage.output_tokens`).
+
+A run stores the provider's entry except `key_env` and `default_model` in `llm_run.params` and can only be resumed while that entry is unchanged. A missing API key or a setting the provider cannot fulfil is reported before the run is created.
+
+In the code, `annotation/llm_client.py` is the only module the pipeline calls; it checks these rules and hands a plain request to a backend in `annotation/backends/`. A backend is a small class (`connect`, `list_models`, `complete`) around one SDK. Another kind of API needs one more such class and a branch in `create_backend`.
 
 **Sampling.** `sample` takes the comments of a topic (replies included; `--include-root-posts` adds the videos themselves) and applies three filters in this order: posts without any letters, posts with fewer than `min_words` words, and duplicates (the earliest post per text is kept). Links and @-mentions count neither as letters nor as words, so a reply that starts with a mention is treated like the same text as a top-level comment. `--after`/`--before` are UTC unless the value carries an offset (`2026-01-01T00:00+01:00`), which is converted. The arguments and the number of posts left after each filter are stored in `sample.definition`.
 
@@ -175,7 +206,8 @@ radar-pipeline/
 │   │   └── youtube.py       # YouTube Data API client (no database access)
 │   ├── collection/          # collect.py (store a collection run), raw.py (clean raw JSON)
 │   ├── sampling/            # filters.py (content filters), sample.py (load, freeze, subsets)
-│   ├── annotation/          # llm_client.py (LLM APIs), prompts.py (prompt versions),
+│   ├── annotation/          # llm_client.py (providers and their rules), backends/ (one class per
+│   │                        # kind of LLM API: OpenAI-compatible, Claude), prompts.py (prompt versions),
 │   │                        # parse.py (validate LLM output), run_llm.py (annotation runs),
 │   │                        # human/ (annotation tool: app.py server, store.py database access,
 │   │                        # transfer.py export/import, static/index.html the page)
@@ -193,6 +225,7 @@ radar-pipeline/
 ## Data protection
 
 - Author names are pseudonymised **on ingestion** with a keyed hash (HMAC) before anything is stored, including raw API responses. The key (`SALT_HEX` in `.env`) is not part of the repository. @-mentions in comment texts, video titles and descriptions are pseudonymised the same way.
+- LLM runs send the comment texts (with pseudonymised mentions, without authors) to the provider of the run. IDT and KI:connect are operated in NRW; the provider `anthropic` is a commercial API outside of it and is only used when a run names it.
 - Collected data (database, exports, CSV files) and credentials are excluded via `.gitignore` and must never be committed.
 - Data is processed for scientific text and data mining under § 60d UrhG.
 

@@ -100,17 +100,17 @@ erDiagram
                      datetime started_at }
     llm_run { int run_id PK, FK
               string model "as requested; the name the API reports is in batch.raw_response"
-              float temperature
+              float temperature "the value in effect, also if the API accepts none"
               int batch_size
               string context_strategy "what the LLM gets besides the comment"
-              json params "provider, base_url, thinking, json_mode" }
+              json params "provider, thinking, json_mode, provider_config" }
     human_run { int run_id PK, FK
                 string annotator }
     batch { int id PK
             int run_id FK, UK
             int number UK
             string status "sent, done, partial, invalid or error"
-            json raw_response "NULL if the request failed" }
+            json raw_response "NULL if the request failed; shape of the provider's API" }
     batch_post { int batch_id PK, FK
                  int post_id PK, FK
                  int position }
@@ -124,6 +124,24 @@ erDiagram
                         string sentiment "nullable"
                         string quote "nullable" }
 ```
+
+### What an LLM run stores about its provider
+
+No table describes providers: they are entries in the config, and a run keeps what it used.
+
+- `llm_run.params.provider` is the name of the entry, `thinking` and `json_mode` are the switches of the run.
+- `llm_run.params.provider_config` is a copy of the entry as far as it shapes a request: `backend`, `base_url`, `json_mode` (how JSON is enforced), `fixed_temperature`, `thinking_on`, `thinking_off` and `request`. Together with `model`, `temperature` and the prompt version this is everything needed to send the same requests again. A run is only resumed while the entry in the config still equals this copy.
+- Older runs have less: the first ones only `provider`, later ones also `thinking`, then `base_url` and `json_mode` next to it, none of them a `provider_config`. A missing `thinking` means the provider's default, a missing `json_mode` means off; without `provider_config` nothing is compared on resume.
+- `llm_run.temperature` is the temperature in effect. For a provider with `fixed_temperature` (Claude 4.7 and later) none was sent; the column then holds the value the API uses.
+- `batch.raw_response` is the answer in the shape of the provider's API, so its paths depend on `provider_config.backend`:
+
+| | `openai` | `anthropic` |
+|---|---|---|
+| answer text | `choices[0].message.content` | the `text` of the blocks in `content` with `type = "text"` |
+| reasoning | `choices[0].message.reasoning` (complete) | the `thinking` of the blocks with `type = "thinking"` (a summary) |
+| why the model stopped | `choices[0].finish_reason` | `stop_reason` |
+| tokens | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.input_tokens`, `usage.output_tokens` |
+| model that answered | `model` | `model` |
 
 ## Block 3: Mapping (`mapping.py`)
 
