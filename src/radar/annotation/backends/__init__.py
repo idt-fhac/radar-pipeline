@@ -4,7 +4,7 @@
 # request and gets plain values back, so nothing outside this package knows an SDK. A new kind
 # of API needs a subclass in a new module and one more branch in create_backend.
 
-BACKENDS = ['openai']
+BACKENDS = ['openai', 'anthropic']
 
 # Provider key json_mode: how a JSON answer is enforced. 'none' = this provider cannot do it.
 NO_JSON_MODE = 'none'
@@ -82,4 +82,7 @@ def create_backend(config, api_key, timeout, max_retries):
     if name == 'openai':
         from radar.annotation.backends.openai_chat import OpenAIBackend
         return OpenAIBackend(config, api_key, timeout, max_retries)
+    if name == 'anthropic':
+        from radar.annotation.backends.anthropic_messages import AnthropicBackend
+        return AnthropicBackend(config, api_key, timeout, max_retries)
     raise ValueError(f'unknown backend {name!r}, known: {", ".join(BACKENDS)}')

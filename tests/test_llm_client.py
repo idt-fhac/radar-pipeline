@@ -32,15 +32,19 @@ def test_every_provider_of_the_example_config_is_complete(name):
     assert config['base_url'].startswith('https://')
 
 
-def test_the_example_config_describes_the_qwen_providers():
+def test_the_example_config_describes_the_three_providers():
+    assert set(EXAMPLE_PROVIDERS) == {'idt', 'kiconnect', 'anthropic'}
     assert {name: config['backend'] for name, config in EXAMPLE_PROVIDERS.items()} == {
-        'idt': 'openai', 'kiconnect': 'openai'}
+        'idt': 'openai', 'kiconnect': 'openai', 'anthropic': 'anthropic'}
     # the Qwen providers are sent exactly what they were sent before backends existed
     for name in ['idt', 'kiconnect']:
         assert EXAMPLE_PROVIDERS[name]['json_mode'] == 'json_object'
         assert EXAMPLE_PROVIDERS[name]['thinking_on'] == {'chat_template_kwargs': {'enable_thinking': True}}
         assert EXAMPLE_PROVIDERS[name]['thinking_off'] == {'chat_template_kwargs': {'enable_thinking': False}}
         assert 'fixed_temperature' not in EXAMPLE_PROVIDERS[name] and 'request' not in EXAMPLE_PROVIDERS[name]
+    claude = EXAMPLE_PROVIDERS['anthropic']
+    assert (claude['json_mode'], claude['fixed_temperature']) == ('json_schema', 1.0)
+    assert claude['request']['max_tokens'] > 0  # the Claude API demands it
 
 
 def test_provider_config_rejects_unknown_incomplete_and_misspelled_entries(add_provider):
@@ -82,7 +86,7 @@ def test_unknown_backend_is_refused(add_provider, monkeypatch):
     add_provider('other', backend='gemini')
     monkeypatch.delitem(llm_client._backends, 'other')
     monkeypatch.setenv('TEST_LLM_KEY', 'secret')
-    with pytest.raises(ValueError, match="unknown backend 'gemini', known: openai"):
+    with pytest.raises(ValueError, match="unknown backend 'gemini', known: openai, anthropic"):
         get_backend('other')
 
 
@@ -326,8 +330,12 @@ def test_live_thinking_can_be_switched_off(name, real):
     result = annotate_batch('Antworte ausschließlich mit {"ergebnisse": []}.',
                             [{'id': 1, 'text': 'Test'}], provider=name, thinking=False)
     assert result['error'] is None, result['error']
-    details = result['raw']['usage'].get('completion_tokens_details') or {}
-    assert not details.get('reasoning_tokens'), f'{details.get("reasoning_tokens")} reasoning tokens'
+    raw = result['raw']
+    if PROVIDERS[name]['backend'] == 'anthropic':  # an answer is a list of blocks
+        assert [block['type'] for block in raw['content']] == ['text']
+    else:
+        details = raw['usage'].get('completion_tokens_details') or {}
+        assert not details.get('reasoning_tokens'), f'{details.get("reasoning_tokens")} reasoning tokens'
 
 
 def test_default_provider_exists():
