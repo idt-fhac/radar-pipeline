@@ -2,7 +2,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from radar.annotation.llm_client import PROVIDERS, DEFAULT_PROVIDER, DEFAULT_TEMPERATURE, annotate_batch, render_prompt
+from radar.annotation.llm_client import DEFAULT_PROVIDER, annotate_batch, check_ready, render_prompt, run_settings
 from radar.annotation.parse import parse_response
 from radar.annotation.prompts import get_or_create_prompt_version
 from radar.db.models.annotation import AnnotationRun, Sample, PromptVersion, Annotation, LlmRun, Batch, BatchPost, CriterionMention
@@ -81,24 +81,27 @@ def open_posts(session, annotation_run):
     return posts
 
 
-def start_llm_run(session, sample_name, prompt_name, provider =DEFAULT_PROVIDER, model = None, temperature = DEFAULT_TEMPERATURE, batch_size = BATCH_SIZE, context_strategy=DEFAULT_CONTEXT_STRATEGY, thinking=DEFAULT_THINKING, json_mode=DEFAULT_JSON_MODE, allow_dirty = False):
+def start_llm_run(session, sample_name, prompt_name, provider =DEFAULT_PROVIDER, model = None, temperature = None, batch_size = BATCH_SIZE, context_strategy=DEFAULT_CONTEXT_STRATEGY, thinking=DEFAULT_THINKING, json_mode=DEFAULT_JSON_MODE, allow_dirty = False):
     """Create an AnnotationRun with its LlmRun for a sample and a prompt, commit and return it.
 
     Only creates the run; sending happens in process_run.
+    :param model: None means the provider's default model
+    :param temperature: None means the provider's fixed temperature or the default of the config
     """
-    if model is None:
-        model = PROVIDERS[provider]['default_model']
     sample = session.scalar(select(Sample).where(Sample.name == sample_name))
     if sample is None:
         raise ValueError(f'Unknown sample_name: {sample_name}')
     if context_strategy not in CONTEXT_STRATEGIES:
         raise ValueError(f'Unknown context_strategy: {context_strategy}\nChoose from {CONTEXT_STRATEGIES = }')
+    # before anything is stored: raises if the provider cannot do what is asked or its API key is missing
+    settings = run_settings(provider, model=model, temperature=temperature, thinking=thinking, json_mode=json_mode)
     prompt_version = get_or_create_prompt_version(session, prompt_name)
     annotation_run = AnnotationRun(sample_id = sample.id, prompt_version= prompt_version, code_version = get_code_version(allow_dirty), started_at = datetime.now(timezone.utc))
-    # base_url too: the provider name alone does not say which server answered, the config can change
-    params = {'provider': provider, 'base_url': PROVIDERS[provider]['base_url'], 'thinking': thinking,
-              'json_mode': json_mode}
-    llm_run = LlmRun(model=model, temperature = temperature, batch_size = batch_size, context_strategy = context_strategy, params=params)
+    # provider_config: the provider name alone does not say which server answered and how the
+    # requests looked, the config can change. It is compared again when the run is resumed.
+    params = {'provider': provider, 'thinking': thinking, 'json_mode': json_mode,
+              'provider_config': settings['profile']}
+    llm_run = LlmRun(model=settings['model'], temperature = settings['temperature'], batch_size = batch_size, context_strategy = context_strategy, params=params)
     annotation_run.llm_run = llm_run
     session.add(annotation_run)
     session.add(llm_run)
@@ -119,7 +122,7 @@ def make_batches(items, size=BATCH_SIZE):
     return batches
 
 def run_llm(session, sample_name, prompt_name, provider=DEFAULT_PROVIDER, model=None,
-            temperature=DEFAULT_TEMPERATURE, batch_size=BATCH_SIZE, context_strategy=DEFAULT_CONTEXT_STRATEGY,
+            temperature=None, batch_size=BATCH_SIZE, context_strategy=DEFAULT_CONTEXT_STRATEGY,
             thinking=DEFAULT_THINKING, json_mode=DEFAULT_JSON_MODE, allow_dirty=False,
             max_rounds=MAX_ROUNDS, workers=WORKERS):
     """Start a new LLM run and process it until done. Convenience for start_llm_run + process_run.
@@ -192,6 +195,9 @@ def process_run(session, annotation_run, *, max_rounds=MAX_ROUNDS, workers=WORKE
             logger.info('run %s complete', annotation_run.id)
             return
         logger.info('run %s, round %s: %s open posts', annotation_run.id, round_number, len(posts))
+        # before batches are stored as sent: the API key is there and, for a resumed run, the
+        # provider is still configured as when the run started (older runs stored no config)
+        check_ready(settings['provider'], llm_run.params.get('provider_config'))
 
         items = build_items(posts, llm_run.context_strategy)
         chunks = make_batches(items, llm_run.batch_size)

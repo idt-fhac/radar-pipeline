@@ -8,6 +8,37 @@ logger = logging.getLogger(__name__)
 STANCES = {'dafuer': 'pro', 'dagegen': 'contra', 'gemischt': 'mixed', 'unklar': 'unclear'}
 SENTIMENTS = {'positiv': 'positive', 'negativ': 'negative', 'neutral': 'neutral'}
 
+# The answer the prompts ask for, as a JSON schema. Providers with json_mode = "json_schema"
+# get it with every request, and the server then allows no other answer; parse_response
+# checks the same structure for all the others. Every object lists all its keys as required
+# and allows no further ones, as APIs with strict schemas demand.
+ANSWER_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'ergebnisse': {'type': 'array', 'items': {
+            'type': 'object',
+            'properties': {
+                'id': {'type': 'integer'},
+                'position': {'type': 'string', 'enum': list(STANCES)},
+                'kriterien': {'type': 'array', 'items': {
+                    'type': 'object',
+                    'properties': {
+                        'kriterium': {'type': 'string'},
+                        'sentiment': {'type': 'string', 'enum': list(SENTIMENTS)},
+                        'zitat': {'type': 'string'},
+                    },
+                    'required': ['kriterium', 'sentiment', 'zitat'],
+                    'additionalProperties': False,
+                }},
+            },
+            'required': ['id', 'position', 'kriterien'],
+            'additionalProperties': False,
+        }},
+    },
+    'required': ['ergebnisse'],
+    'additionalProperties': False,
+}
+
 
 def normalise(value: object) -> str:
     """'Dafür ' -> 'dafuer': models sometimes write umlauts or capitals despite the prompt.
