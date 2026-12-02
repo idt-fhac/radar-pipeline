@@ -3,10 +3,16 @@
 # Not through Anthropic's OpenAI-compatible endpoint: that one cannot set the effort, returns
 # no thinking and no token details and is meant for trying models out (decided 30.11.).
 
+import httpx2
 from anthropic import Anthropic, AnthropicError
 
 from radar.annotation.backends import Backend, BackendError
 from radar.config import merge
+
+# What a failed request can raise. The SDK turns failures into its own errors, except when the
+# connection breaks while an answer is streamed: then the error of its HTTP library (httpx2)
+# comes through as it is. Seen on 02.12., when the computer went into standby during a run.
+API_ERRORS = (AnthropicError, httpx2.HTTPError, httpx2.StreamError)
 
 
 class AnthropicBackend(Backend):
@@ -25,7 +31,7 @@ class AnthropicBackend(Backend):
     def list_models(self):
         try:
             return [model.id for model in self.client.models.list()]  # the SDK fetches further pages itself
-        except AnthropicError as error:
+        except API_ERRORS as error:
             raise BackendError(f'{type(error).__name__}: {error}') from error
 
     def complete(self, request):
@@ -51,7 +57,7 @@ class AnthropicBackend(Backend):
                 extra_body=fields,
             ) as stream:
                 message = stream.get_final_message()  # reads the stream to its end
-        except AnthropicError as error:
+        except API_ERRORS as error:
             raise BackendError(f'{type(error).__name__}: {error}') from error
 
         raw = message.model_dump(mode='json')

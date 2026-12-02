@@ -260,6 +260,48 @@ def test_an_error_status_of_the_api_becomes_a_backend_error():
         backend.complete(request(temperature=0.0))
 
 
+def test_a_connection_lost_while_the_answer_streams_becomes_a_backend_error():
+    # Seen on 02.12.: the computer went into standby during a batch. The SDK passes such an error
+    # on as it comes from its HTTP library, not as one of its own errors, and the run crashed.
+    httpx = pytest.importorskip('httpx2')
+
+    class BreaksMidway(httpx.SyncByteStream):
+        def __iter__(self):
+            yield STREAM[:len(STREAM) // 2]
+            raise httpx.ReadError('connection lost')
+
+    transport = httpx.MockTransport(lambda http_request: httpx.Response(
+        200, headers={'content-type': 'text/event-stream'}, stream=BreaksMidway()))
+    backend = AnthropicBackend(CONFIG, 'test-key', timeout=5, max_retries=0)
+    backend.client = Anthropic(api_key='test-key', base_url=CONFIG['base_url'], max_retries=0,
+                               http_client=httpx.Client(transport=transport))
+    with pytest.raises(BackendError, match='ReadError: connection lost'):
+        backend.complete(request())
+
+
+def test_a_lost_connection_is_recorded_as_a_failed_batch(add_provider, monkeypatch):
+    # what the run needs: annotate_batch returns the error instead of raising, so the batch is resent
+    httpx = pytest.importorskip('httpx2')
+    from radar.annotation import llm_client
+
+    class BreaksAtOnce(httpx.SyncByteStream):
+        def __iter__(self):
+            raise httpx.RemoteProtocolError('peer closed connection without sending complete message body')
+            yield b''
+
+    transport = httpx.MockTransport(lambda http_request: httpx.Response(
+        200, headers={'content-type': 'text/event-stream'}, stream=BreaksAtOnce()))
+    backend = AnthropicBackend(CONFIG, 'test-key', timeout=5, max_retries=0)
+    backend.client = Anthropic(api_key='test-key', base_url=CONFIG['base_url'], max_retries=0,
+                               http_client=httpx.Client(transport=transport))
+    add_provider('claude', **{key: CONFIG[key] for key in ['backend', 'base_url', 'json_mode', 'request']})
+    monkeypatch.setitem(llm_client._backends, 'claude', backend)
+
+    result = llm_client.annotate_batch('system', [{'id': 1, 'text': 'x'}], provider='claude')
+    assert result['raw'] is None and result['parsed'] is None
+    assert result['error'].startswith('RemoteProtocolError: peer closed connection')
+
+
 def test_a_temperature_reaches_the_request_body_through_the_real_sdk():
     httpx = pytest.importorskip('httpx2')
     sent = {}
