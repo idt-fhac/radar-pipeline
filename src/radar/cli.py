@@ -86,7 +86,8 @@ def build_parser():
     run.add_argument('prompt', help='prompt name (file stem in prompts/), e.g. extraction_v1')
     run.add_argument('--provider', choices=list(PROVIDERS), help=f'default: {DEFAULT_PROVIDER}')
     run.add_argument('--model', help="model id (default: the provider's default model)")
-    run.add_argument('--temperature', type=float)
+    run.add_argument('--temperature', type=float,
+                     help="default: the provider's fixed temperature if it has one, else the config's")
     run.add_argument('--batch-size', type=int)
     run.add_argument('--context', dest='context_strategy', choices=CONTEXT_STRATEGIES,
                      help='what the LLM gets besides the comment; +parent: for a reply, the comment it stands below')
@@ -288,8 +289,8 @@ def cmd_show(args):
         if annotation_run is None:
             raise ValueError(f'unknown annotation run {args.run_id}')
         llm_run = annotation_run.llm_run
-        kind = (f'{llm_run.params.get("provider")} {llm_run.model}, thinking={llm_run.params.get("thinking")}, '
-                f'json_mode={llm_run.params.get("json_mode", False)}, '
+        kind = (f'{llm_run.params.get("provider")} {llm_run.model}, temperature={llm_run.temperature}, '
+                f'thinking={llm_run.params.get("thinking")}, json_mode={llm_run.params.get("json_mode", False)}, '
                 f'context={llm_run.context_strategy}') if llm_run else f'human {annotation_run.human_run.annotator!r}'
         print(f'run {annotation_run.id}: sample {annotation_run.sample.name!r}, '
               f'prompt {annotation_run.prompt_version.name!r}, {kind}, code {annotation_run.code_version[:12]}')

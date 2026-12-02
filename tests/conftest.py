@@ -25,6 +25,61 @@ from radar.db.models.collection import (  # noqa: E402
 START = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 
 
+class NoBackend:
+    """Stands in for the backend of every provider: a test that reaches it tried to call an LLM."""
+
+    def complete(self, request):
+        raise AssertionError('this test tried to send a request to an LLM')
+
+    def list_models(self):
+        raise AssertionError('this test tried to ask an LLM API for its models')
+
+
+@pytest.fixture(autouse=True)
+def no_real_llm(monkeypatch):
+    """No test builds a real API client or needs an API key, unless it installs backends itself."""
+    from radar.annotation import llm_client
+    monkeypatch.setattr(llm_client, '_backends', {name: NoBackend() for name in llm_client.PROVIDERS})
+
+
+class FakeBackend:
+    """Stands in for a Backend: records the requests and answers with a fixed text or raises a fixed error."""
+
+    def __init__(self, content, error, stop):
+        self.content, self.error, self.stop = content, error, stop
+        self.requests = []
+
+    def complete(self, request):
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return {'model': 'reported-model', 'content': self.content, 'stop': self.stop,
+                'raw': {'the': 'raw answer'}}
+
+    def list_models(self):
+        return ['model-b', 'model-a']
+
+
+@pytest.fixture
+def add_provider(monkeypatch):
+    """Returns add(name, content=..., error=None, stop='stop', **keys): a provider for this test only.
+
+    keys are the keys of its config entry (a value of None removes a default one). Its backend
+    is a FakeBackend answering with content or raising error; add returns it.
+    """
+    from radar.annotation import llm_client
+
+    def add(name='test', content='{"ergebnisse": []}', error=None, stop='stop', **keys):
+        config = {'backend': 'openai', 'base_url': 'https://llm.example.org/v1', 'key_env': 'TEST_LLM_KEY',
+                  'default_model': 'default-model', 'json_mode': 'json_object', **keys}
+        config = {key: value for key, value in config.items() if value is not None}
+        monkeypatch.setitem(llm_client.PROVIDERS, name, config)
+        fake = FakeBackend(content, error, stop)
+        monkeypatch.setitem(llm_client._backends, name, fake)
+        return fake
+    return add
+
+
 @pytest.fixture
 def database(tmp_path):
     """Session factory for an empty SQLite file with the full schema.

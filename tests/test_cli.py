@@ -110,6 +110,14 @@ def test_run_refuses_contradicting_and_unknown_options():
             parse(*argv)
 
 
+def test_provider_choices_are_the_providers_of_the_config():
+    from radar.annotation.llm_client import PROVIDERS
+    for name in PROVIDERS:
+        assert parse('run', 's', 'p', '--provider', name).provider == name
+        assert parse('models', name).provider == name
+    assert parse('models').provider == DEFAULT_PROVIDER
+
+
 def test_context_choices_are_the_strategies_of_the_code():
     from radar.annotation.run_llm import CONTEXT_STRATEGIES
     for strategy in CONTEXT_STRATEGIES:
