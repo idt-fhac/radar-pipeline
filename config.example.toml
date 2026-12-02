@@ -129,7 +129,7 @@ request = { max_tokens = 64000, output_config = { effort = "high" } }
 #                       dtype   torch dtype, e.g. "bfloat16" or "float32"
 
 [embedding]
-default = "kiconnect"
+default = "f2llm"                  # runs locally: no API needed, but slow on a CPU
 template = "instruct_category"     # which [embedding.templates] entry is embedded by default
 batch_size = 256                   # texts per request; new embeddings are stored after each
 timeout = 120
@@ -162,7 +162,8 @@ instruct_domain   = "Instruct: Given a criterion from German online discussions 
 
 # --- Mapping: reduction, clustering, naming -------------------------------------------------
 # Defaults of `map_criteria`; every value actually used is stored in mapping_run.params.
-# Tuned in the embedding playground on run 7 (qwen-qwen3-embedding-8b, 20.11.).
+# Tuned in the embedding playground on run 7 with qwen-qwen3-embedding-8b (20.11.), not
+# with the default embedding model F2LLM: tune again before relying on them.
 
 [mapping]
 method = "hdbscan"                 # "hdbscan" or "agglomerative"
