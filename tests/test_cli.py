@@ -164,8 +164,30 @@ def test_quotes_takes_any_number_of_runs():
     assert (args.run_ids, args.list_quotes) == ([6, 7], True)
 
 
+def test_compare_leaves_unset_options_to_the_config():
+    args = parse('compare', '1', '2', '5')
+    assert args.run_ids == [1, 2, 5]
+    assert given(args, 'tau', 'tau_grid', 'embedding_provider', 'template', 'repetitions', 'seed', 'out') == {}
+    with pytest.raises(SystemExit):
+        parse('compare')
+
+
+def test_compare_options():
+    from radar.mapping.embed import DEFAULT_PROVIDER as embedding_provider, DEFAULT_TEMPLATE as template
+    args = parse('compare', '1', '2', '--tau', '0.75', '--tau-grid', '0.7', '0.8', '--embedding', embedding_provider,
+                 '--template', template, '--repetitions', '0', '--seed', '7', '--out', 'exports/results.csv')
+    assert given(args, 'tau', 'tau_grid', 'embedding_provider', 'template', 'repetitions', 'seed', 'out') == {
+        'tau': 0.75, 'tau_grid': [0.7, 0.8], 'embedding_provider': embedding_provider, 'template': template,
+        'repetitions': 0, 'seed': 7, 'out': 'exports/results.csv'}
+    assert parse('compare', '1', '2', '--tau-grid').tau_grid == []  # no values: the grid of the config
+    for argv in [('compare', '1', '2', '--embedding', 'nope'), ('compare', '1', '2', '--template', 'nope')]:
+        with pytest.raises(SystemExit):
+            parse(*argv)
+
+
 def test_every_command_has_a_handler():
     for argv in [('collect', 't', 's'), ('sample', 'n', 't'), ('subset', 'n', 'b', '1'), ('run', 's', 'p'),
                  ('resume', '1'), ('annotate', 's', 'p', '--annotator', 'A'), ('export-human', '1', 'f.json'),
-                 ('import-human', 'f.json'), ('show', '1'), ('runs',), ('quotes',), ('models',)]:
+                 ('import-human', 'f.json'), ('show', '1'), ('runs',), ('quotes',), ('compare', '1', '2'),
+                 ('models',)]:
         assert callable(parse(*argv).handler)
