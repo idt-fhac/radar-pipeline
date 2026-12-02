@@ -36,6 +36,9 @@ def build_parser():
     # neither import touches the engine
     from radar.annotation.llm_client import DEFAULT_PROVIDER, PROVIDERS
     from radar.annotation.run_llm import CONTEXT_STRATEGIES
+    from radar.mapping.embed import (DEFAULT_PROVIDER as DEFAULT_EMBEDDING_PROVIDER,
+                                     DEFAULT_TEMPLATE as DEFAULT_EMBEDDING_TEMPLATE,
+                                     PROVIDERS as EMBEDDING_PROVIDERS, TEMPLATES as EMBEDDING_TEMPLATES)
 
     parser = argparse.ArgumentParser(prog='radar', description='RADAR pipeline')
     parser.add_argument('--db', choices=['test', 'prod'], default=os.getenv('RADAR_DB', 'test'),
@@ -138,6 +141,25 @@ def build_parser():
     quotes.add_argument('--list', dest='list_quotes', action='store_true',
                         help='also print the quotes that do not occur in their comment')
     quotes.set_defaults(handler=cmd_quotes)
+
+    compare = commands.add_parser(
+        'compare', help='compare annotation runs: detection and content of the criteria, per pair and group',
+        description='Compares the runs on the posts all of them have annotated. Reads only; nothing is stored.')
+    compare.add_argument('run_ids', type=int, nargs='+', metavar='run_id', help='two or more annotation runs')
+    compare.add_argument('--tau', type=float,
+                         help='similarity from which two labels count as the same criterion (default from the config)')
+    compare.add_argument('--tau-grid', type=float, nargs='*', metavar='TAU',
+                         help='also print the threshold metrics for these values of tau; '
+                              'without values: the grid of the config')
+    compare.add_argument('--embedding', dest='embedding_provider', choices=list(EMBEDDING_PROVIDERS),
+                         help=f'embedding model the labels are compared with (default: {DEFAULT_EMBEDDING_PROVIDER})')
+    compare.add_argument('--template', choices=list(EMBEDDING_TEMPLATES),
+                         help=f'what is embedded per label (default: {DEFAULT_EMBEDDING_TEMPLATE})')
+    compare.add_argument('--repetitions', type=int, help='bootstrap resamples for the intervals, 0 = none')
+    compare.add_argument('--seed', type=int, help='random generator of the bootstrap')
+    compare.add_argument('--out', metavar='FILE.csv',
+                         help='write one row per pair and post to this file and the summary to FILE.summary.csv')
+    compare.set_defaults(handler=cmd_compare)
 
     models = commands.add_parser('models', help='list the models a provider offers')
     models.add_argument('provider', nargs='?', default=DEFAULT_PROVIDER, choices=list(PROVIDERS))
@@ -328,6 +350,21 @@ def cmd_quotes(args):
                 for quote in non_verbatim_quotes(session, row['run_id']):
                     print(f'\nrun {row["run_id"]}, post {quote["post_id"]}, {quote["label"]!r}: {quote["quote"]}')
                     print(f'    comment: {shorten(quote["text"], 300)}')
+
+
+def cmd_compare(args):
+    from radar.analysis.compare import TAU_GRID, compare_runs
+    from radar.analysis.report import format_summary, write_files
+    from radar.db.engine import Session
+    options = given(args, 'tau', 'embedding_provider', 'template', 'repetitions', 'seed')
+    if args.tau_grid is not None:
+        options['tau_grid'] = args.tau_grid or TAU_GRID
+    with Session() as session:
+        result = compare_runs(session, args.run_ids, **options)
+    print(format_summary(result))
+    if args.out:
+        comments, summary = write_files(result, args.out)
+        print(f'\n{len(result["comments"])} rows (one per pair and post) -> {comments}\nsummary -> {summary}')
 
 
 def cmd_models(args):
