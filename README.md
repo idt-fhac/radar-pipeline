@@ -4,7 +4,7 @@ Data pipeline of the RADAR project: reproducible, LLM-based extraction of decisi
 
 Developed at the Institute of Data-Driven Technologies (IDT), FH Aachen.
 
-> **Status:** early development. Collection (YouTube), sampling, LLM annotation runs and a local tool for human annotation are implemented and available via the `radar` command. Mapping (embeddings and clustering) is implemented as a library function without a CLI command yet. Of the analysis, only the quote fidelity of runs exists so far (`radar quotes`); weights and time series are in progress.
+> **Status:** early development. Collection (YouTube), sampling, LLM annotation runs and a local tool for human annotation are implemented and available via the `radar` command. Mapping (embeddings and clustering) is implemented as a library function without a CLI command yet. Of the analysis, the quote fidelity of runs (`radar quotes`) and the comparison of runs with each other (`radar compare`) exist so far; weights and time series are in progress.
 
 ## Purpose
 
@@ -20,7 +20,7 @@ The pipeline is a research tool. It collects public discussions on a topic, extr
 | Sampling | Freezes a cleaned set of posts as input for annotation | `sample`, `sample_post` |
 | Annotation | Extracts criteria per post, by an LLM or a human annotator | `annotation_run`, `llm_run`, `human_run`, `batch`, `annotation`, `criterion_mention` |
 | Mapping | Embeds criterion labels and clusters them into canonical criteria | `embedding_config`, `embedding`, `mapping_run`, `criterion`, `assignment` |
-| Analysis | Computes from the stored data and stores nothing: quote fidelity per run (implemented), salience weights and time series as SQL views (planned) | — |
+| Analysis | Computes from the stored data and stores nothing: quote fidelity per run and agreement between runs (implemented), salience weights and time series as SQL views (planned) | — |
 
 The full data model with diagrams is documented in [docs/data-model.md](docs/data-model.md).
 
@@ -41,6 +41,7 @@ The full data model with diagrams is documented in [docs/data-model.md](docs/dat
 - OpenAI Python SDK for LLM access via OpenAI-compatible APIs (KI:connect.NRW, IDT)
 - Flask for the local annotation tool (one static page, no build step, nothing loaded from the internet)
 - Embeddings from an OpenAI-compatible API or a local sentence-transformers model (F2LLM); UMAP to reduce their dimensions, scikit-learn (HDBSCAN, agglomerative) to cluster them
+- NumPy and SciPy for the agreement metrics (`scipy.optimize.linear_sum_assignment` for the matching of labels)
 - pytest; the tests use temporary databases and faked APIs
 
 ## Setup
@@ -51,7 +52,7 @@ cd radar-pipeline
 uv sync
 ```
 
-All settings live in `config.example.toml` with their defaults: collection (`[youtube]`), sampling (`[sampling]`), annotation (`[annotation]`), the annotation tool (`[annotation_tool]`), models and mapping. The models are configured there as well: `[llm]` for the annotation (OpenAI-compatible chat APIs with `base_url`, `key_env` – name of the environment variable holding the key – and `default_model`) and `[embedding]` for the mapping (`backend = "local"` for a sentence-transformers model run on this computer, `backend = "openai"` for an OpenAI-compatible `/embeddings` endpoint). To change settings locally, create `config.toml` (ignored by Git) with only the values to change, under the same sections; everything else comes from `config.example.toml`. The LLM provider and its `base_url` are stored with every run; the embedding provider and model are part of `embedding_config.model`, so different deployments never share cached embeddings. What is embedded per criterion is a named pattern in `[embedding.templates]` (placeholders `{topic}`, `{label}`); `[mapping]` holds the defaults of the mapping: UMAP projection before clustering, the method (`hdbscan` or `agglomerative`) with its options and the naming of criteria (`centroid` or `frequent`). Every value a mapping run uses is stored in `mapping_run.params`.
+All settings live in `config.example.toml` with their defaults: collection (`[youtube]`), sampling (`[sampling]`), annotation (`[annotation]`), the annotation tool (`[annotation_tool]`), models, mapping and the comparison of runs (`[comparison]`). The models are configured there as well: `[llm]` for the annotation (OpenAI-compatible chat APIs with `base_url`, `key_env` – name of the environment variable holding the key – and `default_model`) and `[embedding]` for the mapping and the comparison of runs (`backend = "local"` for a sentence-transformers model run on this computer, `backend = "openai"` for an OpenAI-compatible `/embeddings` endpoint). To change settings locally, create `config.toml` (ignored by Git) with only the values to change, under the same sections; everything else comes from `config.example.toml`. The LLM provider and its `base_url` are stored with every run; the embedding provider and model are part of `embedding_config.model`, so different deployments never share cached embeddings. What is embedded per criterion is a named pattern in `[embedding.templates]` (placeholders `{topic}`, `{label}`); `[mapping]` holds the defaults of the mapping: UMAP projection before clustering, the method (`hdbscan` or `agglomerative`) with its options and the naming of criteria (`centroid` or `frequent`). Every value a mapping run uses is stored in `mapping_run.params`.
 
 Create a `.env` file in the repository root (never commit it):
 
@@ -112,6 +113,7 @@ uv run radar resume 7                                                    # conti
 uv run radar runs                                                        # list runs
 uv run radar show 7                                                      # results: stance, criteria, quotes
 uv run radar quotes 7 --list                                             # quote fidelity (see below)
+uv run radar compare 2 3 4 --tau-grid                                    # agreement between runs (see below)
 uv run radar models kiconnect                                            # model ids of a provider
 ```
 
@@ -124,6 +126,40 @@ uv run radar models kiconnect                                            # model
 **Quote fidelity.** The prompt asks for quotes copied word for word from the comment. `quotes` prints per run how many criterion mentions have a quote and how many of these quotes really occur in their comment (exact string, as the annotation tool demands it from humans); `--list` prints the others next to their comment. Nothing is stored for this, the value is computed from `criterion_mention.quote` and `post.text`. It only tells that a quote was copied, not that it is complete or supports the criterion.
 
 Prompts live in `prompts/` and are stored as prompt versions under their file name. A prompt that has been used in a run must not be edited; save changes as a new file (e.g. `extraction_v4.txt`).
+
+### Comparing annotation runs
+
+`compare` measures how far annotation runs agree: LLM with LLM (consistency), human with human (the level one can expect at all) and LLM with human (validity). It works on the labels the runs stored (`criterion_mention.label`) and needs no mapping run. It reads only: nothing is stored, every call computes the result afresh.
+
+```bash
+uv run radar --db prod compare 2 3 4                                   # three LLM runs, on the posts all three annotated
+uv run radar --db prod compare 1 2 3 4 5 --tau 0.8 --tau-grid          # with two human runs: on the posts all five annotated
+uv run radar --db prod compare 1 2 3 4 5 --embedding f2llm --out exports/compare.csv
+```
+
+All numbers of one call refer to the same comments: the posts every given run has annotated (their number is printed). Runs on different samples therefore meet on the intersection; to compare LLM runs on their whole sample, call the command with the LLM runs only. The runs must belong to the same topic.
+
+**Level 1, detection:** does a comment have at least one criterion? On all common posts.
+
+- Cohen's kappa per pair of runs: `κ = (p_o − p_e) / (1 − p_e)`, with `p_o` the share of comments both judged alike and `p_e` the agreement expected by chance from the two runs' shares of comments with criteria.
+- Krippendorff's alpha (nominal) for all runs together, for the LLM runs and for the human runs: `α = 1 − D_o / D_e`, observed over expected disagreement, from the coincidence matrix of the ratings.
+- The share of comments with criteria per run.
+
+**Level 2, content:** the label sets A and B of two runs per comment, only for comments where at least one of the two has criteria.
+
+1. Every distinct label is embedded once, as the mapping does it (`[embedding]` in the config, or `--embedding`/`--template`); embeddings already in the cache `embedding` are reused. Similarity is the cosine of the full vectors.
+2. The labels are matched 1:1 so that the sum of the similarities is highest (`scipy.optimize.linear_sum_assignment`). A matched pair is a hit if its similarity is at least `τ`; `m` is the number of hits.
+3. `precision = m / |A|`, `recall = m / |B|`, `F1 = 2m / (|A| + |B|)`, `Jaccard = m / (|A| + |B| − m)`. In a pair of an LLM and a human run the human is the reference B; between two runs of the same kind only F1 and Jaccard are reported, because precision and recall merely swap with the runs.
+4. Without a threshold, in the style of BERTScore: `soft precision` = mean over the labels of A of their highest similarity to a label of B, `soft recall` the other way round, `soft F1` their harmonic mean.
+5. `macro` is the mean of the values per comment, `micro` is computed from the summed hits and label counts (comments with many labels weigh more). Both are printed.
+
+Special cases: a comment without criteria on both sides belongs to level 1 only. If one side is empty, F1 and Jaccard are 0; precision is undefined for an empty A and recall for an empty B (such comments are left out of the macro mean of that value). Labels repeated within a comment (case ignored) count once. Two similar labels on one side cannot both match the same label on the other.
+
+**Level 3:** every pair of the given runs (also as a matrix), the mean over the pairs of a kind (`llm-llm`, `human-human`, `llm-human`), and for every value a confidence interval from a percentile bootstrap: the common posts are resampled with replacement (`bootstrap_repetitions` times, fixed `seed`) and everything is recomputed. `--tau-grid` adds a table of the threshold metrics for several values of `τ` (values given on the command line, or the grid of the config).
+
+`τ` is not calibrated yet and the embedding model is not settled; both are parameters (`[comparison]` and `[embedding]` in the config, `--tau`, `--tau-grid`, `--embedding`, `--template`), and every output names what it was computed with: `τ`, embedding model and template, `code_version`, the run ids and the number of common posts. `--out results.csv` writes one row per pair and post (labels of both runs, the matched pairs with their similarity, the metrics of the comment) and `results.summary.csv` with every value of the summary and its interval in long format. Further options: `--repetitions` (0 = no intervals), `--seed`.
+
+Embeddings that are not in the cache are computed on every call and not stored. With an API model that takes seconds; a local model on the CPU can take much longer (F2LLM as configured needed more than a second per label on a laptop, so minutes for a few hundred labels). A mapping run over the same runs with the same model and template fills the cache.
 
 ### Human annotation
 
@@ -180,7 +216,8 @@ radar-pipeline/
 │   │                        # human/ (annotation tool: app.py server, store.py database access,
 │   │                        # transfer.py export/import, static/index.html the page)
 │   ├── mapping/             # embed.py (embedding models, templates), cluster.py (UMAP, clustering, naming), map.py (mapping run)
-│   ├── analysis/            # reads only: quotes.py (quote fidelity of runs)
+│   ├── analysis/            # reads only: quotes.py (quote fidelity of runs), metrics.py (agreement formulas),
+│   │                        # compare.py (comparison of runs), report.py (its text and CSV output)
 │   └── cli.py               # `radar` command
 ├── prompts/                 # prompt templates, versioned by file name
 ├── config.example.toml      # every setting with its default (a local config.toml overrides single values)
