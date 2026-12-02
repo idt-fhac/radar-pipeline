@@ -45,29 +45,78 @@ context_strategy = "text+video_title+parent"
 [annotation_tool]
 port = 8765                        # the tool runs on http://127.0.0.1:<port>/
 
-# --- LLMs for the annotation: OpenAI-compatible chat completion APIs -----------------------
+# --- LLMs for the annotation ----------------------------------------------------------------
 #
+# One entry per provider. A run only sets model, temperature, thinking and json_mode; how
+# these reach an API is written here, so another model or API needs a new entry, not new code.
+#
+# Every provider needs:
+#   backend        which kind of API: "openai" (OpenAI-compatible chat completions) or
+#                  "anthropic" (Claude API)
 #   base_url       endpoint of the API
-#   key_env        environment variable with the API key
+#   key_env        environment variable with the API key (e.g. in .env)
 #   default_model  model used when a run names none (`uv run radar models <provider>` lists them)
+#   json_mode      how the server enforces a JSON answer when a run has json_mode on:
+#                  "json_object" (any valid JSON), "json_schema" (exactly the answer format of
+#                  the prompts) or "none" (the provider cannot; such runs need --no-json-mode)
+#
+# Optional:
+#   fixed_temperature  the API accepts no temperature: none is sent, runs are stored with this
+#                      value (the one in effect) and asking for another one is refused
+#   thinking_on        request fields that switch the reasoning phase on ...
+#   thinking_off       ... and off. Leave one out if the API cannot do it: a run asking for it
+#                      is refused
+#   request            request fields sent with every request, named as the API names them
+#
+# A run stores all of this except key_env and default_model (llm_run.params) and can only be
+# resumed while it is unchanged.
 
 [llm]
 default = "idt"
-temperature = 0.0
+temperature = 0.0                  # for providers without fixed_temperature
 timeout = 600                      # seconds per request; batches with reasoning take minutes
 max_retries = 3                    # the SDK retries connection errors, 429 and 5xx
 
-# LLM API of the IDT, FH Aachen
+# LLM API of the IDT, FH Aachen (vLLM: the Qwen chat template has a switch for the reasoning phase)
 [llm.providers.idt]
+backend = "openai"
 base_url = "https://chat.idt.fh-aachen.de/api/v1"
 key_env = "IDT_API_KEY"
 default_model = "qwen3-8-flash-next-int4"
+json_mode = "json_object"
+thinking_on = { chat_template_kwargs = { enable_thinking = true } }
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
 
 # KI:connect.NRW (at most 3 parallel requests: keep [annotation] workers and --workers at 3 or below)
 [llm.providers.kiconnect]
+backend = "openai"
 base_url = "https://chat.kiconnect.nrw/api/v1"
 key_env = "KI_API_KEY"
 default_model = "qwen-qwen3-8-27b"
+json_mode = "json_object"
+thinking_on = { chat_template_kwargs = { enable_thinking = true } }
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+
+# Claude API of Anthropic (not hosted in NRW; costs per token). The values fit Claude Sonnet 5.5
+# and are checked against the documentation of 30.11.; other models differ:
+#   fixed_temperature  Claude 4.7 and later reject every temperature below 1; older models
+#                      (e.g. claude-sonnet-4-6) accept one: drop the key in an entry for them
+#   thinking_off       "between_tools" is the least thinking Sonnet 5.5 allows (none before the
+#                      answer). Haiku 5.5 and Sonnet 5 take { type = "disabled" } instead; Opus 5.5
+#                      and Fable 5.2 cannot switch thinking off: drop the key for them
+#   display            "summarized" returns a summary of the reasoning (stored in batch.raw_response)
+#   max_tokens         required by the API: upper limit for reasoning plus answer of one batch
+#   effort             how much the model works and thinks: low, medium, high, xhigh or max
+[llm.providers.anthropic]
+backend = "anthropic"
+base_url = "https://api.anthropic.com"
+key_env = "ANTHROPIC_API_KEY"
+default_model = "claude-sonnet-5-5"
+json_mode = "json_schema"
+fixed_temperature = 1.0
+thinking_on = { thinking = { type = "adaptive", display = "summarized" } }
+thinking_off = { thinking = { type = "between_tools" } }
+request = { max_tokens = 64000, output_config = { effort = "high" } }
 
 # --- Embedding models for the mapping ------------------------------------------------------
 #

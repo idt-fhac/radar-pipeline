@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from radar.annotation import prompts, run_llm
+from radar.annotation import llm_client, prompts, run_llm
 from radar.annotation.llm_client import DEFAULT_PROVIDER, PROVIDERS
 from radar.annotation.run_llm import (build_items, check_reported_model, load_run, make_batches,
                                       next_batch_number, open_posts, process_run, resume_run,
@@ -145,10 +145,53 @@ def test_start_stores_the_run_with_all_its_settings(Session):
         assert annotation_run.code_version == 'test-version'
         assert llm_run.model == PROVIDERS[DEFAULT_PROVIDER]['default_model']
         assert (llm_run.temperature, llm_run.batch_size, llm_run.context_strategy) == (0.3, 7, 'text')
-        assert llm_run.params == {'provider': DEFAULT_PROVIDER, 'base_url': PROVIDERS[DEFAULT_PROVIDER]['base_url'],
-                                  'thinking': False, 'json_mode': True}
+        assert llm_run.params == {'provider': DEFAULT_PROVIDER, 'thinking': False, 'json_mode': True,
+                                  'provider_config': llm_client.request_profile(DEFAULT_PROVIDER)}
+        assert llm_run.params['provider_config']['base_url'] == PROVIDERS[DEFAULT_PROVIDER]['base_url']
         assert session.get(HumanRun, run_id) is None  # a run is never both
         assert count(session, Batch) == 0  # nothing is sent yet
+
+
+def test_temperature_defaults_to_the_config(Session):
+    with Session() as session:
+        annotation_run = start_llm_run(session, 's5', PROMPT)
+        assert load_run(session, annotation_run.id).llm_run.temperature == llm_client.DEFAULT_TEMPERATURE
+
+
+def test_provider_with_fixed_temperature_stores_the_value_in_effect(Session, add_provider):
+    add_provider('claude-like', fixed_temperature=1.0, request={'max_tokens': 100},
+                 thinking_on={'thinking': {'type': 'adaptive'}})
+    with Session() as session:
+        run_id = start_llm_run(session, 's5', PROMPT, provider='claude-like').id
+        llm_run = load_run(session, run_id).llm_run
+        assert (llm_run.temperature, llm_run.model) == (1.0, 'default-model')
+        assert llm_run.params['provider_config'] == {
+            'backend': 'openai', 'base_url': 'https://llm.example.org/v1', 'json_mode': 'json_object',
+            'fixed_temperature': 1.0, 'request': {'max_tokens': 100}, 'thinking_on': {'thinking': {'type': 'adaptive'}}}
+
+
+@pytest.mark.parametrize('settings, message', [
+    ({'temperature': 0.0}, 'fixed temperature 1.0'),
+    ({'thinking': False}, 'cannot switch the reasoning phase off'),
+    ({'json_mode': True}, 'cannot enforce JSON answers'),
+])
+def test_start_refuses_what_the_provider_cannot_do_and_stores_nothing(Session, add_provider, settings, message):
+    add_provider('limited', fixed_temperature=1.0, json_mode='none', thinking_on={})
+    settings = {'json_mode': False, **settings}
+    with Session() as session:
+        with pytest.raises(ValueError, match=message):
+            start_llm_run(session, 's5', PROMPT, provider='limited', **settings)
+        assert count(session, AnnotationRun) == 0 and count(session, PromptVersion) == 0
+
+
+def test_start_refuses_a_missing_api_key_and_stores_nothing(Session, add_provider, monkeypatch):
+    add_provider('keyless')
+    monkeypatch.delitem(llm_client._backends, 'keyless')  # as on first use: the backend is built now
+    monkeypatch.delenv('TEST_LLM_KEY', raising=False)
+    with Session() as session:
+        with pytest.raises(RuntimeError, match='TEST_LLM_KEY is not set'):
+            start_llm_run(session, 's5', PROMPT, provider='keyless')
+        assert count(session, AnnotationRun) == 0
 
 
 def test_start_takes_an_explicit_model(Session):
@@ -363,6 +406,65 @@ def test_run_without_json_mode_in_its_params_resumes_without_it(Session, fake):
         resume_run(session, run_id, workers=1)
     assert llm.calls[0]['json_mode'] is False
     assert llm.calls[0]['thinking'] is None  # nothing is sent, the provider's default applies
+
+
+def test_run_with_base_url_in_its_params_can_be_resumed(Session, fake):
+    # runs of 24.-30.11. stored base_url next to the provider, but no provider_config to compare
+    with Session() as session:
+        run_id = start_llm_run(session, 's5', PROMPT).id
+        load_run(session, run_id).llm_run.params = {
+            'provider': DEFAULT_PROVIDER, 'base_url': 'https://chat.idt.fh-aachen.de/api/v1',
+            'thinking': True, 'json_mode': True}
+        session.commit()
+    llm = fake()
+    with Session() as session:
+        resume_run(session, run_id, workers=1)
+        assert count(session, Annotation) == POSTS
+    assert (llm.calls[0]['thinking'], llm.calls[0]['json_mode']) == (True, True)
+
+
+def test_resume_refuses_a_provider_whose_config_has_changed(Session, fake, add_provider, monkeypatch):
+    add_provider('changing', thinking_on={}, request={'max_tokens': 100, 'output_config': {'effort': 'high'}})
+    fake(lambda items, call_number: [good(item['id']) for item in items] if call_number == 1 else None)
+    with Session() as session:
+        run_id = run(session, provider='changing', max_rounds=1).id  # 2 of 5 posts annotated
+        batches_before = count(session, Batch)
+
+    monkeypatch.setitem(llm_client.PROVIDERS['changing'], 'request',
+                        {'max_tokens': 100, 'output_config': {'effort': 'low'}})
+    llm = fake()
+    with Session() as session:
+        with pytest.raises(ValueError, match=r"config of provider 'changing' has changed .*\(request\)"):
+            resume_run(session, run_id, workers=1)
+        assert llm.calls == [] and count(session, Batch) == batches_before  # nothing sent, nothing stored
+
+    monkeypatch.setitem(llm_client.PROVIDERS['changing'], 'request',
+                        {'max_tokens': 100, 'output_config': {'effort': 'high'}})  # restored
+    with Session() as session:
+        resume_run(session, run_id, workers=1)
+        assert count(session, Annotation) == POSTS
+
+
+def test_resume_needs_the_api_key_before_it_stores_batches(Session, fake, add_provider, monkeypatch):
+    add_provider('keyless', thinking_on={})
+    fake(lambda items, call_number: None)
+    with Session() as session:
+        run_id = run(session, provider='keyless', max_rounds=1).id
+        batches_before = count(session, Batch)
+    monkeypatch.delitem(llm_client._backends, 'keyless')  # a new process: the backend is built again
+    monkeypatch.delenv('TEST_LLM_KEY', raising=False)
+    with Session() as session:
+        with pytest.raises(RuntimeError, match='TEST_LLM_KEY is not set'):
+            resume_run(session, run_id, workers=1)
+        assert count(session, Batch) == batches_before  # no batch left behind as 'sent'
+
+
+def test_run_at_a_fixed_temperature_sends_the_stored_value_to_the_client(Session, fake, add_provider):
+    add_provider('claude-like', fixed_temperature=1.0, thinking_on={})
+    llm = fake()
+    with Session() as session:
+        run(session, provider='claude-like')
+    assert {call['temperature'] for call in llm.calls} == {1.0}  # llm_client leaves it out of the request
 
 
 # --- loading a run ---------------------------------------------------------------------------

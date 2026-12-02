@@ -1,6 +1,7 @@
 import pytest
 
-from radar.annotation.parse import normalise, parse_mentions, parse_response, to_int
+from radar.annotation.parse import (ANSWER_SCHEMA, SENTIMENTS, STANCES, normalise, parse_mentions, parse_response,
+                                    to_int)
 
 
 def entry(post_id, position='dafuer', criteria=()):
@@ -156,3 +157,46 @@ def test_missing_quote_is_stored_as_none(quote):
     problems = []
     assert parse_mentions(1, [criterion(quote=quote)], problems)[0]['quote'] is None
     assert problems == []  # a quote is optional
+
+
+# --- the answer schema ------------------------------------------------------------------------
+
+def objects_in(schema):
+    """Every object schema inside a schema, the schema itself included."""
+    if schema.get('type') == 'object':
+        yield schema
+        for child in schema['properties'].values():
+            yield from objects_in(child)
+    elif schema.get('type') == 'array':
+        yield from objects_in(schema['items'])
+
+
+def test_schema_offers_exactly_the_values_the_parser_translates():
+    entry = ANSWER_SCHEMA['properties']['ergebnisse']['items']
+    criterion_schema = entry['properties']['kriterien']['items']
+    assert entry['properties']['position']['enum'] == list(STANCES)
+    assert criterion_schema['properties']['sentiment']['enum'] == list(SENTIMENTS)
+    assert list(entry['properties']) == ['id', 'position', 'kriterien']
+    assert list(criterion_schema['properties']) == ['kriterium', 'sentiment', 'zitat']
+
+
+def test_schema_is_strict_as_the_apis_demand():
+    # structured outputs accept an object only if it lists all keys as required and allows no others
+    objects = list(objects_in(ANSWER_SCHEMA))
+    assert len(objects) == 3  # the answer, an entry, a criterion
+    for schema in objects:
+        assert schema['additionalProperties'] is False
+        assert schema['required'] == list(schema['properties'])
+
+
+def test_an_answer_that_follows_the_schema_is_parsed_without_problems():
+    answer = {'ergebnisse': [
+        {'id': 1, 'position': 'gemischt', 'kriterien': [
+            {'kriterium': 'Reichweite', 'sentiment': 'negativ', 'zitat': 'zu wenig Reichweite'},
+            {'kriterium': 'Ladekosten', 'sentiment': 'positiv', 'zitat': ''}]},  # '' = no quote
+        {'id': 2, 'position': 'unklar', 'kriterien': []},
+    ]}
+    annotations, problems = parse_response(answer, [1, 2])
+    assert problems == []
+    assert annotations[1]['mentions'][1] == {'label': 'Ladekosten', 'sentiment': 'positive', 'quote': None}
+    assert annotations[2] == {'stance': 'unclear', 'mentions': []}
