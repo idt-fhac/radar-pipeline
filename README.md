@@ -4,6 +4,8 @@ Data pipeline of the RADAR project: reproducible, LLM-based extraction of decisi
 
 Developed at the Institute of Data-Driven Technologies (IDT), FH Aachen.
 
+**Data protection:** this project processes public posts of people who do not know about it. See [PRIVACY.md](PRIVACY.md) for what we collect and how to object.
+
 > **Status:** early development. Collection (YouTube), sampling, LLM annotation runs and a local tool for human annotation are implemented and available via the `radar` command. Mapping (embeddings and clustering) is implemented as a library function without a CLI command yet. Of the analysis, the quote fidelity of runs (`radar quotes`) and the comparison of runs with each other (`radar compare`) exist so far; weights and time series are in progress.
 
 ## Purpose
